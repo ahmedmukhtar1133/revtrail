@@ -9,8 +9,8 @@
   var endpoint = script.getAttribute('data-api') || new URL(script.src).origin + '/api/event';
   var allowLocal = script.hasAttribute('data-allow-localhost');
   // No cookies and no storage for visitors: the server recognises them, and the id it returns lives only
-  // in this page, to tag checkout links.
-  var vid = null;
+  // in this page: the visitor to tag checkout links, the visit to keep it together if the IP changes.
+  var vid = null, sid = null;
 
   var queued = (w.revtrail && w.revtrail.q) || [];
   function noop() {}
@@ -44,7 +44,7 @@
     } catch (e) { return href; }
   }
   function send(type, extra, beacon) {
-    var body = { w: siteId, t: type, u: cleanUrl(loc.href), sw: w.screen ? screen.width : 0 };
+    var body = { w: siteId, t: type, u: cleanUrl(loc.href), sid: sid || undefined, sw: w.screen ? screen.width : 0 };
     for (var k in extra) if (extra[k] !== undefined) body[k] = extra[k];
     var json = JSON.stringify(body);
     // text/plain keeps this a "simple" request: no CORS preflight, works with sendBeacon.
@@ -54,7 +54,11 @@
     try {
       fetch(endpoint, { method: 'POST', body: json, keepalive: true, credentials: 'omit', headers: { 'Content-Type': 'text/plain' } })
         .then(function (res) { return res.json(); })
-        .then(function (r) { if (r && r.v && r.v !== vid) { vid = r.v; tagLinks(); } })
+        .then(function (r) {
+          if (!r) return;
+          if (r.s) sid = r.s;
+          if (r.v && r.v !== vid) { vid = r.v; tagLinks(); }
+        })
         .catch(noop);
     } catch (e) {}
   }
@@ -94,6 +98,14 @@
     });
     w.addEventListener('popstate', pageview);
   }
+  // Back/forward restores the page from the browser's cache without rerunning this script, so a visitor
+  // who went to a checkout and pressed Back would be invisible. Count the return as a pageview.
+  w.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    lastPage = null;
+    if (d.visibilityState === 'visible') visibleSince = Date.now();
+    pageview();
+  });
 
   // ---- goals, outbound links, Dodo and Polar checkout links
   function goal(name, props) {

@@ -3,7 +3,7 @@ import { usePref } from '../lib/prefs';
 import { api, qs, type BreakdownRow } from '../lib/api';
 import { useDash } from '../lib/context';
 import { displayName } from '../../shared/names';
-import { countryName, fmtAgo, fmtDateTime, fmtDuration, fmtNumber, fmtPct } from '../lib/format';
+import { countryName, fmtAgo, fmtDateTime, fmtDuration, fmtNumber, fmtPaidIn, fmtPct } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { Avatar, BrowserIcon, DeviceIcon, Flag, OSIcon, SourceIcon } from './Icons';
 
@@ -367,7 +367,14 @@ function Journey({ search }: { search: string }) {
                     </span>
                   )}
                 </td>
-                <td className="py-4 font-medium">{money(r.amount)}</td>
+                <td className="py-4 font-medium">
+                  {money(r.amount)}
+                  {fmtPaidIn(r) && (
+                    <div className="text-xs font-normal text-stone-500" title={`Paid in ${r.original_currency}, converted at that day's exchange rate`}>
+                      paid {fmtPaidIn(r)}
+                    </div>
+                  )}
+                </td>
                 <td className="py-4">
                   {r.first_seen ? fmtAgo(r.ts - r.first_seen) : '—'}
                   {r.visits > 0 && <div className="text-xs text-stone-500">{r.visits} visit{r.visits > 1 ? 's' : ''}</div>}

@@ -86,9 +86,13 @@ function markerElement(v: LiveVisitor, onClick: () => void): HTMLElement {
   el.className = 'ml-live-bubble';
   el.title = `${displayName(v.visitor_id, v.name, v.email)}${v.city ? `, ${v.city}` : ''}`;
   el.style.cssText = `width:44px;height:44px;border-radius:9999px;background:${p.color};border:3px solid ${v.spent > 0 ? '#f0a63a' : '#fff'};
-    box-shadow:0 4px 14px rgba(0,0,0,.35);font-size:24px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+    box-shadow:0 4px 14px rgba(0,0,0,.35);padding:0;overflow:hidden;cursor:pointer;
     transition:transform .2s;`;
-  el.textContent = p.emoji;
+  const img = document.createElement('img');
+  img.src = p.avatar;
+  img.alt = '';
+  img.style.cssText = 'width:100%;height:100%;display:block;';
+  el.appendChild(img);
   el.addEventListener('click', (e) => {
     e.stopPropagation();
     onClick();
@@ -109,7 +113,7 @@ export default function LiveView({ onClose }: { onClose: () => void }) {
 
   const [data, setData] = useState<Realtime | null>(null);
   const [error, setError] = useState('');
-  const [style, setStyle] = useState<StyleName>(() => pref('rt_live_style', 'light'));
+  const [style, setStyle] = useState<StyleName>(() => pref('rt_live_style', document.documentElement.classList.contains('dark') ? 'dark' : 'light'));
   const [projection, setProjection] = useState<Projection>(() => pref('rt_live_projection', 'globe'));
   const [sound, setSound] = useState(() => pref<string>('rt_live_sound', 'off') === 'on');
   const soundRef = useRef(sound);
@@ -279,7 +283,7 @@ export default function LiveView({ onClose }: { onClose: () => void }) {
   const btn = `rounded-lg p-1.5 transition ${dark ? 'hover:bg-white/10' : 'hover:bg-stone-100'}`;
 
   return (
-    <div ref={rootRef} className="fixed inset-0 z-50 bg-[#070b1a]">
+    <div ref={rootRef} className="keep-light fixed inset-0 z-50 bg-[#070b1a]">
       {/* MapLibre's CSS makes its container position:relative, so it gets its own full-size wrapper. */}
       <div className="absolute inset-0">
         <div ref={mapEl} className="h-full w-full" />

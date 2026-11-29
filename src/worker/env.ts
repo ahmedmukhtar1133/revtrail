@@ -1,3 +1,5 @@
+import type { User } from './auth';
+
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
@@ -23,7 +25,7 @@ export interface Site {
   created_at: number;
 }
 
-export type AppEnv = { Bindings: Env; Variables: { site: Site } };
+export type AppEnv = { Bindings: Env; Variables: { site: Site; user: User } };
 
 const siteCache = new Map<string, { site: Site | null; at: number }>();
 

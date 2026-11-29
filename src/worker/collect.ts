@@ -4,7 +4,7 @@ import { getSite, type AppEnv, type Site } from './env';
 import { datacenterReason } from './lib/network';
 import { isBot, parseUA } from './lib/ua';
 import { isOwnerVisit } from './owner';
-import { sessionId, visitorId } from './lib/visitor';
+import { resolveVisit, visitorId, type VisitHints } from './lib/visitor';
 import { creditedSessionSql, dodoProductOfLink, learnDodoProducts } from './payments';
 
 const TYPES = new Set(['pageview', 'goal', 'outbound', 'ping', 'identify']);
@@ -15,8 +15,9 @@ interface Payload {
   t: string;
   u: string;
   r?: string;
-  /** Set by the server, never sent by the browser: no cookies or storage hold an id. */
+  /** Set by the server: no cookies or storage hold an id. */
   vid: string;
+  /** The tracker may send back the visit id it got for the current page (memory only), as a hint. */
   sid: string;
   sw?: number;
   n?: string;
@@ -78,11 +79,30 @@ export async function handleEvent(c: Context<AppEnv>) {
   if (!belongsTo(url.hostname, site.domain)) return c.body(null, 403);
 
   const now = Date.now();
-  body.vid = await visitorId(c.env.DB, site.id, clientIp(c), ua, now);
-  body.sid = (await sessionId(c.env.DB, site.id, body.vid, now)).id;
-  await ingest(c.env.DB, site, body, url, ua, geoOf(c), now, botReason(c));
-  // The tracker keeps the visitor id in memory only, to tag checkout links on this page.
-  return c.json({ v: body.vid }, 202);
+  const geo = geoOf(c);
+  const hashed = await visitorId(c.env.DB, site.id, clientIp(c), ua, now);
+  const visit = await resolveVisit(c.env.DB, site.id, hashed, now, visitHints(body, site, ua, geo));
+  body.vid = visit.vid;
+  body.sid = visit.sid;
+  await ingest(c.env.DB, site, body, url, ua, geo, now, botReason(c));
+  // The tracker keeps these in page memory only: the visitor tags checkout links, the visit id keeps a
+  // visit together if the IP changes before the next event.
+  return c.json({ v: body.vid, s: body.sid }, 202);
+}
+
+/** What can keep a visit together when the visitor's IP (and so the hash) changes. See resolveVisit. */
+function visitHints(body: Payload, site: Site, ua: string, geo: Geo): VisitHints {
+  const hints: VisitHints = { sid: isId(body.sid) ? body.sid : undefined };
+  if (body.t === 'pageview' && body.r) {
+    try {
+      const r = new URL(body.r);
+      if (/^https?:$/.test(r.protocol) && belongsTo(r.hostname, site.domain)) {
+        const { browser, os, device } = parseUA(ua, Number(body.sw) || undefined);
+        hints.from = { path: normalizePath(r.pathname), browser, os, device, country: geo.country, city: geo.city };
+      }
+    } catch {}
+  }
+  return hints;
 }
 
 /**

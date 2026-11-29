@@ -1,18 +1,43 @@
 import { Hono, type Context, type Next } from 'hono';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { bodyLimit } from 'hono/body-limit';
+import { deleteCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
+import { AUTH_COOKIE, currentUser, requireUser } from './auth';
+import { botStats, collectBot, MAX_BODY as BOT_MAX_BODY } from './bots';
 import { handleEvent } from './collect';
 import { rememberOwnerDevice } from './owner';
 import { forgetSite, type AppEnv, type Site } from './env';
-import { passwordsMatch, randomId, signToken, verifyToken } from './lib/crypto';
+import { convertForeignPayments } from './fx';
+import { passwordsMatch, randomId, signToken } from './lib/crypto';
+import { mcpOther, mcpPost } from './mcp';
+import { authorizePage, authorizeSubmit, authServerMetadata, protectedResourceMetadata, registerClient, revoke, token } from './oauth';
+import { createPersonalToken, listTokens, revokeGrant } from './tokens';
 import { handleDodoWebhook, handleGoalApi, handlePaymentApi, handlePolarWebhook, handleStripeWebhook, importPolarOrders, learnDodoProducts, rematchPayments, syncAllPolar } from './payments';
 import { breakdown, customers, funnel, makeCtx, overview, realtime, sparklines, visitorProfile, visitors, type FunnelStep } from './stats';
 
 const app = new Hono<AppEnv>();
-const AUTH_COOKIE = 'rt_auth';
 const AUTH_DAYS = 30;
 const MAX_FAILURES = 10;
 const LOCKOUT_MS = 15 * 60_000;
+
+// Basic hardening for everything the Worker answers (API and app pages). Static files get the same headers
+// from public/_headers. The tracking script and endpoint stay embeddable on any site.
+app.use('*', async (c, next) => {
+  await next();
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  const path = c.req.path;
+  if (path.startsWith('/api/') || path.startsWith('/rt/') || path === '/mcp' || path.startsWith('/oauth/')) {
+    // Stats, settings and secrets must never sit in a shared or browser cache.
+    if (path !== '/api/event' && path !== '/rt/event' && path !== '/rt/script.js' && !c.res.headers.has('Cache-Control')) {
+      c.header('Cache-Control', 'no-store');
+    }
+  } else {
+    // The dashboard can't be framed by another site (clickjacking).
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  }
+});
 
 // ---------- public: tracking, webhooks, server-side API
 
@@ -23,39 +48,79 @@ app.post('/api/webhooks/polar/:siteId', handlePolarWebhook);
 app.post('/api/webhooks/stripe/:siteId', handleStripeWebhook);
 app.post('/api/v1/payments', handlePaymentApi);
 app.post('/api/v1/goals', handleGoalApi);
+// Crawler requests reported by the site's own server (most crawlers never run JavaScript).
+app.post('/api/v1/bots', bodyLimit({ maxSize: BOT_MAX_BODY, onError: (c) => c.json({ error: 'Payload too large' }, 413) }), collectBot);
+
+// ---------- AI assistants: MCP server and the OAuth flow that hands out its tokens
+// Bearer tokens only (no cookies), so any origin may call these: browser-based MCP clients need CORS.
+
+const aiCors = cors({
+  origin: '*',
+  allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+  allowHeaders: ['Authorization', 'Content-Type', 'Mcp-Protocol-Version', 'Mcp-Session-Id', 'Last-Event-ID'],
+  exposeHeaders: ['WWW-Authenticate', 'Mcp-Session-Id', 'Mcp-Protocol-Version'],
+  maxAge: 86400,
+});
+app.use('/mcp', aiCors);
+app.use('/.well-known/*', aiCors);
+for (const p of ['/oauth/token', '/oauth/register', '/oauth/revoke']) app.use(p, aiCors);
+
+app.post('/mcp', mcpPost);
+app.on(['GET', 'DELETE', 'PUT', 'PATCH'], '/mcp', mcpOther);
+// Some clients append the resource path to the well-known URLs (RFC 9728 / RFC 8414 path forms).
+app.get('/.well-known/oauth-protected-resource', protectedResourceMetadata);
+app.get('/.well-known/oauth-protected-resource/mcp', protectedResourceMetadata);
+app.get('/.well-known/oauth-authorization-server', authServerMetadata);
+app.get('/.well-known/oauth-authorization-server/mcp', authServerMetadata);
+app.get('/.well-known/openid-configuration', authServerMetadata);
+app.post('/oauth/register', registerClient);
+app.get('/oauth/authorize', authorizePage);
+app.post('/oauth/authorize', authorizeSubmit);
+app.post('/oauth/token', token);
+app.post('/oauth/revoke', revoke);
+
+// Personal tokens and connected apps, managed from the dashboard.
+app.use('/api/tokens', requireUser);
+app.use('/api/tokens/*', requireUser);
+app.get('/api/tokens', listTokens);
+app.post('/api/tokens', createPersonalToken);
+app.delete('/api/tokens/:id', revokeGrant);
 
 // The same script and endpoint under /rt/, for serving RevTrail from your own site through a route
 // (e.g. example.com/rt/*), so ad blockers and a Content-Security-Policy see first-party requests.
 app.post('/rt/event', handleEvent);
-app.get('/rt/script.js', (c) => c.env.ASSETS.fetch(new Request(new URL('/js/script.js', c.req.url), c.req.raw)));
+// Responses from ASSETS have immutable headers; copying them lets the hardening middleware add its own.
+const asset = async (res: Promise<Response>) => {
+  const r = await res;
+  return new Response(r.body, r);
+};
+app.get('/rt/script.js', (c) => asset(c.env.ASSETS.fetch(new Request(new URL('/js/script.js', c.req.url), c.req.raw))));
 
 // ---------- login
 
 async function isLoggedIn(c: Context<AppEnv>) {
-  if (!c.env.SESSION_SECRET) return false;
-  const value = await verifyToken(c.env.SESSION_SECRET, getCookie(c, AUTH_COOKIE));
-  return !!value && Number(value.split('.')[1]) > Date.now();
+  return !!(await currentUser(c));
 }
 
 app.post('/api/auth/login', async (c) => {
   if (!c.env.ADMIN_PASSWORD || !c.env.SESSION_SECRET) {
     return c.json({ error: 'Set ADMIN_PASSWORD and SESSION_SECRET (see README).' }, 500);
   }
-  // Lock an IP out after too many wrong passwords, so a public dashboard can't be brute-forced.
+  // Lock an IP out after too many wrong passwords, so a public dashboard can't be brute-forced. The attempt
+  // is recorded and counted in one atomic batch BEFORE the password is checked: checking first and recording
+  // afterwards would let a burst of parallel guesses all slip under the limit.
   const ip = c.req.header('cf-connecting-ip') ?? 'unknown';
   const now = Date.now();
-  const recent = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE ip = ? AND ts > ?')
-    .bind(ip, now - LOCKOUT_MS)
-    .first<{ n: number }>();
-  if ((recent?.n ?? 0) >= MAX_FAILURES) {
+  const [, , attempts] = await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM login_failures WHERE ts < ?').bind(now - LOCKOUT_MS),
+    c.env.DB.prepare('INSERT INTO login_failures (ip, ts) VALUES (?, ?)').bind(ip, now),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE ip = ? AND ts > ?').bind(ip, now - LOCKOUT_MS),
+  ]);
+  if (((attempts.results[0] as { n: number } | undefined)?.n ?? 0) > MAX_FAILURES) {
     return c.json({ error: 'Too many wrong attempts. Try again in 15 minutes.' }, 429);
   }
   const { password } = await c.req.json<{ password?: string }>().catch(() => ({ password: undefined }));
-  if (!password || !passwordsMatch(password, c.env.ADMIN_PASSWORD)) {
-    await c.env.DB.batch([
-      c.env.DB.prepare('INSERT INTO login_failures (ip, ts) VALUES (?, ?)').bind(ip, now),
-      c.env.DB.prepare('DELETE FROM login_failures WHERE ts < ?').bind(now - LOCKOUT_MS),
-    ]);
+  if (!password || !(await passwordsMatch(password, c.env.ADMIN_PASSWORD))) {
     await new Promise((r) => setTimeout(r, 500));
     return c.json({ error: 'Wrong password' }, 401);
   }
@@ -158,7 +223,8 @@ app.post('/api/sites', async (c) => {
   const b = await c.req.json<Partial<Site>>().catch(() => ({}) as Partial<Site>);
   const domain = cleanDomain(b.domain ?? '');
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return c.json({ error: 'Enter a domain like example.com' }, 400);
-  const tz = b.timezone && validTimezone(b.timezone) ? b.timezone : 'UTC';
+  if (b.timezone && !validTimezone(b.timezone)) return c.json({ error: 'Unknown timezone' }, 400);
+  const tz = b.timezone || 'UTC';
   const site: Site = {
     id: randomId(8),
     name: (b.name || domain).slice(0, 100),
@@ -224,6 +290,8 @@ app.patch('/api/sites/:id', async (c) => {
     )
     .run();
   forgetSite(site.id);
+  // Revenue is stored in the site's currency, so a new currency converts what's already there.
+  if (next.currency !== site.currency) c.executionCtx.waitUntil(convertForeignPayments(c.env.DB, next).catch(() => 0));
   // A new token imports past orders straight away, so earlier revenue shows up without another click.
   if (newToken && next.polar_access_token) {
     try {
@@ -245,7 +313,8 @@ app.post('/api/sites/:id/rotate-key', async (c) => {
 app.delete('/api/sites/:id', async (c) => {
   const id = c.get('site').id;
   await c.env.DB.batch(
-    ['events', 'sessions', 'visitors', 'payments', 'funnels'].map((t) =>
+    // Everything stored for the site, including crawler requests and payment routing records.
+    ['events', 'sessions', 'visitors', 'payments', 'funnels', 'payment_claims', 'pending_payments', 'dodo_products', 'bot_hits'].map((t) =>
       c.env.DB.prepare(`DELETE FROM ${t} WHERE site_id = ?`).bind(id),
     ).concat(c.env.DB.prepare('DELETE FROM sites WHERE id = ?').bind(id)),
   );
@@ -255,7 +324,14 @@ app.delete('/api/sites/:id', async (c) => {
 
 // ---------- stats
 
-app.get('/api/sites/:id/overview', async (c) => c.json(await overview(makeCtx(c))));
+app.get('/api/sites/:id/overview', async (c) => {
+  // Payments recorded before conversion existed, or while exchange rates were unreachable.
+  await convertForeignPayments(c.env.DB, c.get('site')).catch(() => 0);
+  return c.json(await overview(makeCtx(c)));
+});
+
+// Crawler requests reported by the site's server.
+app.get('/api/sites/:id/bots', botStats);
 
 app.get('/api/sites/:id/realtime', async (c) => c.json(await realtime(c.env.DB, c.get('site'))));
 app.get('/api/sites/:id/breakdown', async (c) => {
@@ -330,8 +406,18 @@ app.get('/api/sites/:id/funnels/:fid/stats', async (c) => {
 
 app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 
+// Unexpected failures answer in JSON so the dashboard can say what went wrong. The common one on the free
+// plan is D1's daily row-read limit: every query fails until it resets at midnight UTC.
+app.onError((err, c) => {
+  console.error(err);
+  if (/daily row (read|write) limit/i.test(err.message)) {
+    return c.json({ error: "The database hit Cloudflare's free daily limit. It resets at 00:00 UTC, or upgrade to Workers Paid." }, 503);
+  }
+  return c.json({ error: 'Something went wrong. Try again in a moment.' }, 500);
+});
+
 // Everything else is the dashboard (static files).
-app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw));
+app.all('*', (c) => asset(c.env.ASSETS.fetch(c.req.raw)));
 
 export default {
   fetch: app.fetch,

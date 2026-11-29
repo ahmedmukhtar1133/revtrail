@@ -74,22 +74,22 @@ export function OverviewCard({ data, onLive }: { data: Overview | null; onLive: 
             <ComposedChart data={data.series} margin={{ top: 5, right: 5, left: 0, bottom: 0 }}>
               <defs>
                 <linearGradient id="vis" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#2747d6" stopOpacity={0.18} />
-                  <stop offset="100%" stopColor="#2747d6" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="rgb(var(--visitors))" stopOpacity={0.18} />
+                  <stop offset="100%" stopColor="rgb(var(--visitors))" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
-              <CartesianGrid vertical={false} stroke="#e9ecf0" strokeDasharray="4 4" />
+              <CartesianGrid vertical={false} stroke="rgb(var(--stone-100))" strokeDasharray="4 4" />
               <XAxis
                 dataKey="bucket"
                 tickFormatter={(b) => bucketLabel(b, g)}
-                tick={{ fill: '#8e98a5', fontSize: 12 }}
+                tick={{ fill: 'rgb(var(--stone-400))', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
                 minTickGap={24}
               />
               <YAxis
                 yAxisId="v"
-                tick={{ fill: '#8e98a5', fontSize: 12 }}
+                tick={{ fill: 'rgb(var(--stone-400))', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
                 width={44}
@@ -99,7 +99,7 @@ export function OverviewCard({ data, onLive }: { data: Overview | null; onLive: 
               <YAxis
                 yAxisId="r"
                 orientation="right"
-                tick={{ fill: '#8e98a5', fontSize: 12 }}
+                tick={{ fill: 'rgb(var(--stone-400))', fontSize: 12 }}
                 axisLine={false}
                 tickLine={false}
                 width={56}
@@ -109,7 +109,7 @@ export function OverviewCard({ data, onLive }: { data: Overview | null; onLive: 
                 domain={[0, (max: number) => Math.max(1, Math.ceil(max * 1.6))]}
               />
               <Tooltip
-                cursor={{ fill: 'rgba(28,25,23,0.03)' }}
+                cursor={{ fill: 'rgb(var(--stone-400) / 0.06)' }}
                 content={({ active, payload }) => {
                   if (!active || !payload?.length) return null;
                   const d = payload[0].payload as Overview['series'][0];
@@ -132,11 +132,11 @@ export function OverviewCard({ data, onLive }: { data: Overview | null; onLive: 
                   yAxisId="v"
                   type="monotone"
                   dataKey="visitors"
-                  stroke="#2747d6"
+                  stroke="rgb(var(--visitors))"
                   strokeWidth={2.5}
                   fill="url(#vis)"
                   dot={false}
-                  activeDot={{ r: 4, fill: '#2747d6', stroke: '#fff', strokeWidth: 2 }}
+                  activeDot={{ r: 4, fill: 'rgb(var(--visitors))', stroke: 'rgb(var(--surface))', strokeWidth: 2 }}
                   isAnimationActive={false}
                 />
               )}

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { BackButton } from '../components/BackButton';
 import { navigate } from '../App';
 import { Favicon } from '../components/Icons';
+import { CurrencySelect, TimezoneSelect } from '../components/SiteFields';
 import { buildAiPrompt } from '../lib/aiPrompt';
 import { currencyDecimals } from '../../shared/currency';
 import { api, type PolarImport, type Site } from '../lib/api';
@@ -354,6 +355,28 @@ curl -X POST ${origin}/api/v1/goals \\
   -d '{"visitor_id":"<window.revtrail.attribution().rt_visitor_id>","name":"signup"}'`}</Code>
       </Section>
 
+      <Section title="Crawler traffic" desc="Report crawler requests from your website's backend. Most crawlers never run JavaScript, so the script alone can't see them.">
+        <p className="mb-3 text-sm text-stone-500">
+          Keep the API key on your server. Send the original request URL and user agent once per incoming request; ordinary browsers are
+          ignored. Only the hostname and path are stored, never query strings, IP addresses or raw user agents.
+        </p>
+        <Code>{`await fetch('${origin}/api/v1/bots', {
+  method: 'POST',
+  headers: {
+    'Authorization': 'Bearer ${site.api_key}',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    url: request.url,
+    user_agent: request.headers.get('user-agent') || '',
+  }),
+});`}</Code>
+        <p className="mt-3 text-sm text-stone-500">
+          Run it in your backend's background-task mechanism so reporting never slows a page down. Crawlers are recognised by their user
+          agent, which can be faked. Counts show in the crawler panel at the bottom of the dashboard.
+        </p>
+      </Section>
+
       <LinkBuilder domain={site.domain} />
 
       <Section title="General">
@@ -368,11 +391,11 @@ curl -X POST ${origin}/api/v1/goals \\
           </div>
           <div>
             <label className="label">Timezone</label>
-            <input className="input" value={form.timezone ?? ''} onChange={(e) => setForm({ ...form, timezone: e.target.value })} />
+            <TimezoneSelect value={form.timezone ?? 'UTC'} onChange={(timezone) => setForm({ ...form, timezone })} />
           </div>
           <div>
             <label className="label">Revenue currency</label>
-            <input className="input" value={form.currency ?? ''} maxLength={3} onChange={(e) => setForm({ ...form, currency: e.target.value })} />
+            <CurrencySelect value={form.currency ?? 'USD'} onChange={(currency) => setForm({ ...form, currency })} />
           </div>
         </div>
         <button className="btn-dark mt-4" onClick={() => save({ name: form.name, domain: form.domain, timezone: form.timezone, currency: form.currency })}>
@@ -381,7 +404,7 @@ curl -X POST ${origin}/api/v1/goals \\
       </Section>
 
       {(saved || error) && (
-        <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 rounded-xl px-4 py-2 text-sm text-white shadow-lg ${error ? 'bg-red-600' : 'bg-ink'}`}>
+        <div className={`keep-light fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl px-4 py-2 text-sm text-white shadow-lg ${error ? 'bg-red-600' : 'bg-ink'}`}>
           {error || saved}
         </div>
       )}
@@ -413,7 +436,7 @@ function AiSetup({ site, origin }: { site: Site; origin: string }) {
   const [open, setOpen] = useState(false);
   const prompt = buildAiPrompt(site, origin);
   return (
-    <section className="card border-violet-200 bg-gradient-to-br from-violet-50 to-white p-6">
+    <section className="card border-violet-200 bg-gradient-to-br from-violet-50 to-surface p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold">✨ Set up with AI</h2>

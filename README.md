@@ -42,13 +42,24 @@ revenue by source, not just traffic. It sets no cookies, needs no consent banner
 - **Remembers your view:** period, filters and tabs stay as you left them.
 - **AI install prompt:** each site's settings page has a prompt you paste into Claude Code or Cursor to install tracking and
   checkout attribution in your codebase.
+- **Ask your AI about it:** RevTrail is an MCP server, so Claude, ChatGPT and Cursor can read your stats and revenue
+  (read-only).
+- **Crawler traffic:** see which AI and search crawlers read which pages, reported from your own server.
+- **One currency:** payments in other currencies are converted to the site's currency at the day's rate.
+- **Light and dark,** and a dashboard that works on a phone.
 
 ## Privacy: no cookies, no banner
 
 RevTrail stores nothing in your visitors' browsers. The server recognises a visitor by a keyed hash of the site, their IP
 address and their browser's user agent. The key is random and changes every calendar month; old keys are deleted, so last
 month's visitor ids can no longer be linked to anyone, and the IP address itself is never stored. A visit ends after 30
-minutes without activity.
+minutes without activity. IPv6 addresses count by their /64 prefix, because browsers change the rest of the address from
+one connection to the next.
+
+An IP address can also change in the middle of a visit (a phone moving from Wi-Fi to mobile data, or a VPN). Two hints keep
+the visit together: the tracker sends back the visit id it got for the current page, held in page memory, and a click to
+another page of your site continues the one visit that just left that page with the same browser and city. If two visits
+match, RevTrail starts a new visit, so two people are never merged.
 
 The tracking script keeps the visitor id in memory only, to tag checkout links on the page. Personal data in URLs, such as
 `?email=` on a thank-you page, is stripped in the browser before anything is sent.
@@ -168,6 +179,53 @@ came back directly a week later and paid" is credited to the tweet. RevTrail tri
 
 The Journey tab shows how each payment was matched, and **Try matching again** re-runs this for older payments.
 
+## Currencies
+
+Totals are only correct when every amount is in one currency, so a payment in another currency is converted to the site's
+currency at that day's ECB reference rate (from frankfurter.dev, with open.er-api.com as a fallback; only currency codes and a
+date are sent). The amount the buyer paid is kept and shown next to the converted one. A refund of a converted payment uses
+the payment's own rate, so a full refund nets to exactly zero. Changing a site's currency converts what is already there.
+
+## Use it from AI assistants (MCP)
+
+RevTrail is also an [MCP](https://modelcontextprotocol.io) server, so Claude, ChatGPT, Cursor and other AI tools can answer
+questions like "which sources made the most money this month?" or "where do visitors drop off between /pricing and
+checkout?". On the websites page, **Connect AI** has the setup for each app. The server URL is `https://YOUR-HOST/mcp`.
+
+- **Claude (web and desktop):** Settings, Connectors, Add custom connector, paste the URL, Connect, Allow access.
+- **ChatGPT:** Settings, Apps & Connectors, Advanced, turn on Developer mode, Create, paste the URL, choose OAuth.
+- **Claude Code:** `claude mcp add --transport http revtrail https://YOUR-HOST/mcp`, then `/mcp` and Authenticate.
+- **Cursor:** `{"mcpServers": {"revtrail": {"url": "https://YOUR-HOST/mcp"}}}` in `~/.cursor/mcp.json`.
+- **Anything else:** create a personal token under Connect AI and send `Authorization: Bearer rtp_...`.
+
+Apps connect with OAuth (dynamic client registration and PKCE): you sign in to the dashboard and approve the app. Access is
+read-only. Every connected app and token is listed under Connect AI and can be disconnected at any time. Tokens are stored
+only as a SHA-256 hash.
+
+Tools: `list_sites`, `get_overview`, `get_breakdown` (by source, campaign, page, country, goal and more, sortable by revenue),
+`get_realtime`, `list_customers`, `list_visitors`, `get_visitor`, `list_funnels` and `get_funnel`. They take the same periods
+and filters as the dashboard. It runs in the same Worker and database; results are capped at 100 rows and each token at 150
+calls per 5 minutes, so it stays inside the free plan.
+
+## Crawler traffic
+
+Most crawlers (GPTBot, ClaudeBot, PerplexityBot, Googlebot, Bingbot...) never run JavaScript, so the script can't see them.
+To count them, report requests from your server, in the background so pages aren't slowed down:
+
+```js
+await fetch('https://YOUR-HOST/api/v1/bots', {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${process.env.REVTRAIL_SITE_API_KEY}`, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ url: request.url, user_agent: request.headers.get('user-agent') || '' }),
+});
+```
+
+Up to 100 reports fit in one call as `{ "hits": [...] }`. Ordinary browsers are ignored. RevTrail stores a request count per
+15 minutes for each crawler and page and keeps it for about 13 months. IP addresses, query strings and full user agents are
+not stored. The panel at
+the bottom of the dashboard splits them into AI answers, indexing and training. Crawler names come from the user agent, which
+can be faked. Details in [docs/bot-analytics.md](docs/bot-analytics.md).
+
 ## Tracking a specific post or listing
 
 Most platforms hide which exact post sent a visitor; X shows only `t.co`, and apps such as Slack, Discord and email clients
@@ -187,8 +245,7 @@ Settings has a link builder for this. For SEO, Google never shares the search ke
   webhook, even when a buyer's browser blocked tracking.
 - **Shared networks:** visitors behind the same IP address with the same browser version count as one visitor.
 - **Bots** are filtered by user agent and the `navigator.webdriver` flag.
-- **Currencies:** amounts are reported in the currency each payment was made in; Dodo settlement amounts are used when they
-  match your site's currency.
+- **Currencies:** see [Currencies](#currencies). Dodo settlement amounts are used when they match your site's currency.
 
 ## Local development
 

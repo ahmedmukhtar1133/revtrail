@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import { clientIp } from './collect';
+import { ipKey } from './lib/visitor';
 import type { AppEnv } from './env';
 
 /** How long one dashboard visit keeps that browser out of the stats. */
@@ -7,7 +8,8 @@ const REMEMBER_MS = 30 * 86_400_000;
 
 /**
  * A keyed hash of IP + browser, so the raw IP is never stored and the hash can't be reversed by
- * trying every address. Null when there is nothing to go on.
+ * trying every address. IPv6 counts by its /64 prefix, which stays put while the browser rotates the
+ * rest of the address. Null when there is nothing to go on.
  */
 async function fingerprint(c: Context<AppEnv>): Promise<string | null> {
   const ip = clientIp(c);
@@ -15,7 +17,7 @@ async function fingerprint(c: Context<AppEnv>): Promise<string | null> {
   if (!ip || !ua || !c.env.SESSION_SECRET) return null;
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey('raw', enc.encode(c.env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`owner|${ip}|${ua}`));
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`owner|${ipKey(ip)}|${ua}`));
   return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 

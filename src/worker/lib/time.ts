@@ -38,6 +38,20 @@ function parseDay(s: string, tz: string): number | null {
 
 export type Granularity = 'hour' | 'day' | 'week' | 'month';
 
+/**
+ * Keep the chart useful by only offering bucket sizes that make sense for the
+ * selected time span. This is shared by the API's validation; the dashboard
+ * mirrors the same thresholds when rendering its picker.
+ */
+export function granularitiesForSpan(span: number): Granularity[] {
+  if (span <= 2 * DAY + HOUR) return ['hour'];
+  if (span <= 7 * DAY + HOUR) return ['hour', 'day'];
+  if (span <= 31 * DAY + HOUR) return ['day', 'week'];
+  if (span <= 120 * DAY + HOUR) return ['day', 'week', 'month'];
+  if (span <= 400 * DAY + HOUR) return ['week', 'month'];
+  return ['month'];
+}
+
 export interface Range {
   from: number;
   to: number;
@@ -100,8 +114,7 @@ export function resolveRange(
   const g = (['hour', 'day', 'week', 'month'] as const).includes(q.granularity as Granularity)
     ? (q.granularity as Granularity)
     : auto;
-  // Hourly buckets over months would be thousands of points; fall back to the automatic choice.
-  const granularity = g === 'hour' && span > 7 * DAY ? auto : g;
+  const granularity = granularitiesForSpan(span).includes(g) ? g : auto;
   return { from, to, granularity };
 }
 
@@ -125,7 +138,11 @@ export function bucketLabels(range: Range, offsetMs: number): string[] {
   const labels: string[] = [];
   const seen = new Set<string>();
   const step = range.granularity === 'hour' ? HOUR : DAY;
-  for (let t = range.from; t < range.to; t += step) {
+  // `range.from` for a rolling window (24h/48h) keeps the current minute, so it is not aligned to a
+  // bucket boundary. Starting from the aligned boundary at or before it (in site time) ensures the
+  // partial bucket that contains `range.to` is produced, matching bucketSql's truncation.
+  const start = range.granularity === 'hour' ? Math.floor((range.from + offsetMs) / HOUR) * HOUR - offsetMs : range.from;
+  for (let t = start; t < range.to; t += step) {
     const d = new Date(t + offsetMs);
     let label: string;
     const iso = d.toISOString();

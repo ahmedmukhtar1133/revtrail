@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import { Area, Bar, ComposedChart, ResponsiveContainer, YAxis } from 'recharts';
 import { currencyDecimals } from '../../shared/currency';
 import { navigate } from '../App';
+import { ConnectAI } from '../components/ConnectAI';
 import { Favicon } from '../components/Icons';
 import { Logo } from '../components/Logo';
 import { Modal } from '../components/Modal';
+import { ThemeToggle } from '../components/ThemeToggle';
+import { CurrencySelect, TimezoneSelect } from '../components/SiteFields';
 import { api, type Site, type SiteSpark } from '../lib/api';
 import { fmtMoney, fmtNumber } from '../lib/format';
 import { usePref } from '../lib/prefs';
@@ -20,11 +23,13 @@ const AUTO_REFRESH_MS = 60_000;
 
 export function Sites() {
   const [adding, setAdding] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [period, setPeriod] = usePref('rt_sites_period', '30d');
   const [reloadKey, setReloadKey] = useState(0);
-  const { data: sites, loading: loadingSites } = useApi<Site[]>('/api/sites', reloadKey);
-  const { data: sparks, loading: loadingSparks } = useApi<SiteSpark[]>(`/api/sites-overview?period=${period}`, reloadKey);
+  const { data: sites, loading: loadingSites, error: sitesError } = useApi<Site[]>('/api/sites', reloadKey);
+  const { data: sparks, loading: loadingSparks, error: sparksError } = useApi<SiteSpark[]>(`/api/sites-overview?period=${period}`, reloadKey);
   const loading = loadingSites || loadingSparks;
+  const loadError = sitesError ? `Couldn't load your websites: ${sitesError}` : sparksError ? `Couldn't load the latest numbers: ${sparksError}` : null;
 
   useEffect(() => {
     if (sites && !sites.length) setAdding(true);
@@ -47,12 +52,16 @@ export function Sites() {
     <div className="mx-auto max-w-6xl px-4 py-8 sm:py-12">
       <div className="flex items-center justify-between">
         <Logo />
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          <ThemeToggle className="btn w-11 self-stretch px-0" />
           <button className="btn" onClick={logout}>
             Log out
           </button>
+          <button className="btn" onClick={() => setConnecting(true)} title="Ask Claude, ChatGPT or Cursor about your analytics">
+            ✦ Connect AI
+          </button>
           <button className="btn-dark" onClick={() => setAdding(true)}>
-            + Add website
+            + Add<span className="max-sm:hidden"> website</span>
           </button>
         </div>
       </div>
@@ -75,6 +84,12 @@ export function Sites() {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <p role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+          {loadError}
+        </p>
+      )}
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {sites && sites.length > 1 && <AllSitesCard sites={sites} sparks={sparks} />}
@@ -100,6 +115,7 @@ export function Sites() {
         )}
       </div>
       <AddSite open={adding} onClose={() => setAdding(false)} />
+      <ConnectAI open={connecting} onClose={() => setConnecting(false)} />
     </div>
   );
 }
@@ -122,7 +138,7 @@ function AllSitesCard({ sites, sparks }: { sites: Site[]; sparks: SiteSpark[] | 
       <div className="flex items-center gap-3">
         <div className="flex -space-x-2">
           {sites.slice(0, 3).map((s) => (
-            <span key={s.id} className="rounded-md ring-2 ring-white">
+            <span key={s.id} className="rounded-md ring-2 ring-surface">
               <Favicon domain={s.domain} size={20} />
             </span>
           ))}
@@ -153,14 +169,14 @@ function Sparkline({ series }: { series?: { visitors: number; revenue: number }[
         <ComposedChart data={series} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
           <defs>
             <linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#2747d6" stopOpacity={0.18} />
-              <stop offset="100%" stopColor="#2747d6" stopOpacity={0.02} />
+              <stop offset="0%" stopColor="rgb(var(--visitors))" stopOpacity={0.18} />
+              <stop offset="100%" stopColor="rgb(var(--visitors))" stopOpacity={0.02} />
             </linearGradient>
           </defs>
           <YAxis yAxisId="v" hide domain={[0, 'dataMax']} />
           <YAxis yAxisId="r" hide domain={[0, 'dataMax']} />
           <Bar yAxisId="r" dataKey="revenue" fill="#f0a63a" radius={[2, 2, 0, 0]} maxBarSize={6} isAnimationActive={false} />
-          <Area yAxisId="v" type="monotone" dataKey="visitors" stroke="#2747d6" strokeWidth={2} fill="url(#spark-fill)" isAnimationActive={false} />
+          <Area yAxisId="v" type="monotone" dataKey="visitors" stroke="rgb(var(--visitors))" strokeWidth={2} fill="url(#spark-fill)" isAnimationActive={false} />
         </ComposedChart>
       </ResponsiveContainer>
     </div>
@@ -183,8 +199,6 @@ function Totals({ visitors, revenue }: { visitors?: number; revenue?: { currency
     </div>
   );
 }
-
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD', 'SGD', 'JPY', 'BRL'];
 
 function AddSite({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [domain, setDomain] = useState('');
@@ -219,15 +233,11 @@ function AddSite({ open, onClose }: { open: boolean; onClose: () => void }) {
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="label">Timezone</label>
-            <input className="input" value={timezone} onChange={(e) => setTimezone(e.target.value)} />
+            <TimezoneSelect value={timezone} onChange={setTimezone} />
           </div>
           <div>
             <label className="label">Revenue currency</label>
-            <select className="input" value={currency} onChange={(e) => setCurrency(e.target.value)}>
-              {CURRENCIES.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
+            <CurrencySelect value={currency} onChange={setCurrency} />
           </div>
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
